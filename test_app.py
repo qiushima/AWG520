@@ -1,0 +1,84 @@
+import unittest
+import struct
+from gui import QApplication,Window,read,put
+from driver import wfm,block,waveform_label
+from waveforms import generate
+
+
+class Format(unittest.TestCase):
+    def test_live_reply_format(self):
+        self.assertEqual(waveform_label('"/sample.wfm","MAIN"'),"/sample.wfm")
+        self.assertEqual(waveform_label('"","MAIN"'),"(no waveform)")
+
+    def test_binary(self):
+        y,*_=generate(65e6)
+        raw=wfm(y)
+        self.assertTrue(raw.startswith(b"MAGIC 1000\r\n#42600"))
+        self.assertEqual(len(raw),2618)
+        self.assertTrue(block(raw).startswith(b"#42618"))
+        self.assertEqual(struct.unpack_from("<fB",raw,23),(y[1],0))
+        self.assertFalse(any(raw[22::5]))
+
+
+class Interface(unittest.TestCase):
+    def test_auto_square_and_manual(self):
+        from PySide6.QtTest import QTest
+        app=QApplication.instance() or QApplication([])
+        w=Window()
+        try:
+            first,second=w.pages
+            put(first["shape"],"Square")
+            first["freq"].selectAll()
+            QTest.keyClicks(first["freq"],"5000")
+            QTest.qWait(500)
+            self.assertTrue(first["n"].isReadOnly())
+            self.assertEqual(read(first["n"]),"13000")
+            self.assertIn("5,000 Hz",w.summary.text())
+            y=w.build()[0]
+            self.assertTrue((y[:6500]==1).all() and (y[6500:]==-1).all())
+            put(second["freq"],"10000")
+            put(w.clock["internal"],"64000000")
+            self.assertEqual([read(x["n"]) for x in w.pages],["12800","6400"])
+            self.assertTrue(w.preview_timer.isActive())
+            w.auto_boxes[0].setChecked(False)
+            put(first["n"],26000)
+            put(w.clock["clock"],"External")
+            self.assertEqual([read(x["n"]) for x in w.pages],["26000","6500"])
+            self.assertFalse(first["n"].isReadOnly())
+            w.auto_boxes[0].setChecked(True)
+            self.assertEqual(read(first["n"]),"13000")
+            put(first["shape"],"CSV")
+            put(first["n"],1024)
+            put(w.clock["external"],"67000000")
+            self.assertEqual(read(first["n"]),"1024")
+            put(first["shape"],"Sine")
+            self.assertEqual(read(first["n"]),"13400")
+            put(first["freq"],1)
+            self.assertEqual(read(first["n"]),"")
+            self.assertRaises(ValueError,w.build)
+        finally:
+            w.close()
+
+    def test_presets(self):
+        app=QApplication.instance() or QApplication([])
+        w=Window()
+        try:
+            self.assertFalse(w.run.isEnabled())
+            for i,n in [(0,520),(1,520),(3,1300),(2,260)]:
+                if i==2:
+                    put(w.clock["origin"],"Measured by user")
+                w.preset.setCurrentIndex(i)
+                w.apply_preset()
+                app.processEvents()
+                self.assertEqual(len(w.build()[0]),n)
+                self.assertEqual(len(w.plots[0].listDataItems()),1)
+            w.tabs.setCurrentIndex(1)
+            self.assertEqual(read(w.pages[1]["n"]),"520")
+            self.assertEqual(read(w.pages[0]["n"]),"260")
+            put(w.clock["external"],"65000123")
+            put(w.laser["limit"],"520")
+            put(w.laser["tol"],"0")
+            w.optimize_ui()
+            self.assertIn("Outside tolerance",w.console.toPlainText())
+        finally:
+            w.close()

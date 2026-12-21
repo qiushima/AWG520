@@ -1,0 +1,4 @@
+numpy==2.5.5
+PySide6-Essentials==6.12.1
+PyVISA==1.16.2
+pyqtgraph==0.14.0
