@@ -18,6 +18,21 @@ py -3.12 -m venv .venv
 
 ## Operating sequence
 
+**Start Laser 65 MHz.cmd** opens Preset F with external sampling, an assumed 65 MHz clock and a 10 MHz continuous sine at 0.5 Vpp into a high-impedance scope. Opening the launcher does not connect or enable outputs. This 80-cycle, 520-point record produces 2/13 of the actual incoming rate. The GUI does not measure or correct clock drift.
+
+![65 MHz laser setup](clock-preview.png)
+
+**Clock and trigger controls** apply to both channels. External sampling uses EXT CLOCK IN and leaves the 10 MHz reference selection internal when applied. Internal sampling exposes the sample rate and a choice of internal reference or 10 MHz REF IN. The laser optimizer also exposes the external frequency for planning.
+
+| Run mode | Inputs to supply |
+|---|---|
+| Continuous | No trigger. The record repeats. |
+| Triggered | Choose the timer period in µs or supply TRIG IN impedance, threshold and rising/falling edge. Each trigger starts one record. |
+| Gated | Choose the TRIG IN load, threshold and active side of the threshold. |
+| Enhanced | For a single waveform, use the same trigger settings as Triggered. Sequence editing is separate. |
+
+Keep front panel leaves trigger settings unchanged. Custom settings are sent only on Load + apply. Check that the trigger source can drive the selected termination before applying. Changing to 50 Ω changes the physical input load. Allow rearm time between triggers. The timer controls record starts, independently of the waveform frequency. These settings do not control the oscilloscope trigger.
+
 **Auto points** is enabled independently on CH1 and CH2 for Sine, Square, Pulse and Gaussian pulse. Enter the frequency in Hz. The GUI calculates whole cycles at the active sample clock and displays the cycle count, calculated frequency and record duration under Points. At 65 MHz, typing 5000 produces 13,000 samples for one 200 µs cycle. If an exact frequency cannot fit, check the displayed Δ in Hz before upload. A frequency too low to fit one cycle requires a lower clock.
 
 Records up to 100,000 points preview automatically after a short typing pause. For larger records click **Generate preview**. Uncheck **Auto** to enter your own length. The cycles-per-record button also switches to manual length. Presets restore Auto. Burst, arbitrary, expression and CSV records use their own lengths. Editing fields never uploads a waveform or changes the instrument.

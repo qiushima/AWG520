@@ -9,6 +9,7 @@ from config import PRESETS, DEFAULT
 from journal import log
 from waveforms import generate, SHAPES
 from sync import optimize, MAX, auto_record
+from driver import trigger_commands
 
 
 def combo(items):
@@ -102,6 +103,7 @@ class Window(QMainWindow):
         self.connected = self.busy = self.pending_off = False
         self.uploaded = {}
         self.pages = []
+        self.wave_forms = []
         self.auto_boxes = []
         self.point_notes = []
         self.preferred = [None, None]
@@ -151,11 +153,22 @@ class Window(QMainWindow):
         label(left,"SHARED CLOCK   /   BOTH CHANNELS","info")
         self.clock = fields(left,[
             ("clock","Sample source",["Internal","External"]),
-            ("internal","Internal setpoint · Hz",65000000),
+            ("internal","Sample rate · Hz",65000000),
             ("external","EXT CLOCK IN · Hz",65000000),
-            ("origin","External value",["Assumed","Measured by user"]),
+            ("origin","Clock value",["Assumed","Measured by user"]),
             ("ref","10 MHz reference",["Internal","External"]),
             ("mode","Run mode",["Continuous","Triggered","Gated","Enhanced"])])
+        self.clock_form = left.itemAt(left.count()-1).layout()
+        self.clock_hint = label(left,"","info")
+        self.trigger = fields(left,[
+            ("source","Trigger source",["Keep front panel","External","Timer"]),
+            ("period","Timer period · µs",100),
+            ("impedance","TRIG IN load",["1 kΩ","50 Ω"]),
+            ("level","Trigger level · V",0),
+            ("edge","Trigger edge",["Rising","Falling"]),
+            ("gate","Gate active",["Above level","Below level"])])
+        self.trigger_form = left.itemAt(left.count()-1).layout()
+        self.run_hint = label(left)
         self.tabs = QTabWidget()
         left.addWidget(self.tabs)
         for ch in (1,2):
@@ -169,6 +182,7 @@ class Window(QMainWindow):
                                   for (k,v),name in zip(DEFAULT.items(),names)])
             self.pages.append(widgets)
             grid = form.itemAt(0).layout()
+            self.wave_forms.append(grid)
             points = widgets["n"]
             grid.removeWidget(points)
             auto = QCheckBox("Auto")
@@ -189,7 +203,7 @@ class Window(QMainWindow):
                 widgets[key].textEdited.connect(lambda _,w=widgets:self.pulse(w,True))
             button(form,"Set frequency from cycles per record…",self.from_cycles)
             button(form,"Import CSV…",self.csv)
-            label(form,"Pulse uses width. Square uses duty. Levels = offset ± Vpp/2. Burst uses cycles. CSV requires one normalized column.")
+            label(form,"Levels = offset ± Vpp/2. CSV requires one normalized column.")
             form.addStretch()
         left.addStretch()
         right = QVBoxLayout()
@@ -214,7 +228,7 @@ class Window(QMainWindow):
         self.views.addTab(laser,"Laser Clock Synchronization")
         lv = QVBoxLayout(laser)
         label(lv,"Continuous sine   /   EXT CLOCK IN","title")
-        label(lv,"Use the shared EXT CLOCK IN value and its measurement status on the left.")
+        label(lv,"Use EXT CLOCK IN on the left. Optimizing stages external sampling and continuous playback.")
         self.laser = fields(lv,[("target","Desired · Hz",10000000),("amp","Output · Vpp into 50 Ω",1),
             ("phase","Initial phase · °",0),("limit","Maximum points",MAX),("tol","Allowed error · Hz",100)])
         button(lv,"Optimize and stage on selected channel",self.optimize_ui,"primary")
@@ -239,21 +253,93 @@ class Window(QMainWindow):
         self.console.setFixedHeight(76)
         main.addWidget(self.console)
         self.tabs.currentChanged.connect(lambda:self.preview())
-        for group in [*self.pages,self.clock,self.laser]:
+        for group in [*self.pages,self.clock,self.laser,self.trigger]:
             for w in group.values():
                 (w.currentTextChanged if isinstance(w,QComboBox) else w.textChanged).connect(self.dirty)
         for i,w in enumerate(self.pages):
             self.auto_boxes[i].toggled.connect(lambda _,idx=i:self.update_points(idx))
-            w["shape"].currentTextChanged.connect(lambda _,idx=i:self.update_points(idx))
+            w["shape"].currentTextChanged.connect(lambda _,idx=i:self.update_wave_fields(idx))
+            self.update_wave_fields(i)
             for key in ("freq","delay"):
                 w[key].textChanged.connect(lambda _,idx=i:self.update_points(idx))
         for key in ("internal","external","clock"):
             field = self.clock[key]
             signal = field.currentTextChanged if isinstance(field,QComboBox) else field.textChanged
             signal.connect(self.update_both)
+        for widget in [self.clock["clock"],self.clock["mode"],self.clock["ref"],self.trigger["source"]]:
+            widget.currentTextChanged.connect(self.update_modes)
+        self.views.currentChanged.connect(self.update_modes)
+        self.update_modes()
         self.update_both()
         self.controls()
         self.preview()
+
+    def update_wave_fields(self,i):
+        w = self.pages[i]
+        shape = read(w["shape"])
+        if shape=="Pulse":
+            self.pulse(w,True)
+        for key,active in {
+            "width":shape in ("Pulse","Gaussian pulse"),
+            "duty":shape in ("Square","Pulse"),
+            "cycles":shape=="Sine burst",
+            "data":shape in ("CSV","Arbitrary","Expression")
+        }.items():
+            self.wave_forms[i].setRowVisible(w[key],active)
+        self.update_points(i)
+
+    def update_modes(self):
+        external = read(self.clock["clock"])=="External"
+        laser = self.views.currentIndex()==1
+        for key in ("internal","ref"):
+            self.clock_form.setRowVisible(self.clock[key],not external)
+        for key in ("external","origin"):
+            self.clock_form.setRowVisible(self.clock[key],external or laser)
+        if external:
+            hint = "EXT CLOCK IN sets sample timing. Enter Hz for calculations only. Reference stays internal."
+        elif laser:
+            hint = "EXT CLOCK IN is for the optimizer only until you stage its result."
+        elif read(self.clock["ref"])=="External":
+            hint = "Connect 10 MHz REF IN. Set the internal sample rate above."
+        else:
+            hint = "Internal clock. No clock cable needed."
+        self.clock_hint.setText(hint)
+        mode = read(self.clock["mode"])
+        gated = mode=="Gated"
+        selector = self.trigger["source"]
+        selector.model().item(2).setEnabled(not gated)
+        if gated and read(selector)=="Timer":
+            selector.setCurrentIndex(0)
+        source = read(selector)
+        visible = set()
+        if mode!="Continuous":
+            visible.add("source")
+            if source=="External":
+                visible.update(("impedance","level","gate" if gated else "edge"))
+            elif source=="Timer":
+                visible.add("period")
+        for key,widget in self.trigger.items():
+            self.trigger_form.setRowVisible(widget,key in visible)
+        self.run_hint.setText({
+            "Continuous":"Repeats the record. No trigger required.",
+            "Triggered":"Each trigger plays one complete record. Timer period controls the interval between starts.",
+            "Gated":"Playback continues while the gate is active. Check TRIG IN level and termination.",
+            "Enhanced":"A single WFM plays like Triggered. Enhanced sequencing requires a sequence file."
+        }[mode])
+
+    def trigger_plan(self,mode):
+        t = self.trigger
+        source = read(t["source"])
+        if mode=="Continuous" or source=="Keep front panel":
+            return None
+        if source=="Timer":
+            plan = (source,float(read(t["period"])))
+        else:
+            direction = t["gate" if mode=="Gated" else "edge"].currentIndex()
+            plan = (source,float(read(t["level"])),("POSitive","NEGative")[direction],
+                    (1000,50)[t["impedance"].currentIndex()])
+        trigger_commands(mode,plan)
+        return plan
 
     def update_both(self):
         # Update the visible channel last so it schedules the final preview.
@@ -317,9 +403,9 @@ class Window(QMainWindow):
     def pulse(self,w,from_duty):
         try:
             f = float(read(w["freq"]))
-            if from_duty:
+            if from_duty and read(w["shape"])=="Pulse":
                 put(w["width"],format(float(read(w["duty"]))*1e7/f,".12g"))
-            else:
+            elif not from_duty and read(w["shape"])=="Pulse":
                 put(w["duty"],format(float(read(w["width"]))*f/1e7,".12g"))
         except (ValueError,ZeroDivisionError):
             pass
@@ -404,27 +490,39 @@ class Window(QMainWindow):
         w = self.pages[self.channel-1]
         d = {k:read(v) for k,v in w.items()}
         c = {k:read(v) for k,v in self.clock.items()}
+        if c["clock"]=="External":
+            c["ref"]="Internal"
         fs = float(c[c["clock"].lower()])
         if c["clock"]=="External" and not 10e6<=fs<=900e6:
             raise ValueError("EXT CLOCK IN requires 10–900 MHz.")
-        args = {k:float(d[k]) for k in ("amp","offset","freq","width","delay","phase","duty")}
-        args["width"] *= 1e-9
+        args = {k:float(d[k]) for k in ("amp","offset","freq","delay","phase")}
+        if d["shape"] in ("Pulse","Gaussian pulse"):
+            args["width"] = float(d["width"])*1e-9
+        if d["shape"]=="Square":
+            args["duty"] = float(d["duty"])
+        if d["shape"]=="Sine burst":
+            args["cycles"] = int(d["cycles"])
         args["delay"] *= 1e-9
         if d["shape"] in SHAPES[:4] and self.auto_boxes[self.channel-1].isChecked():
             n,m,actual = self.plan(self.channel-1)
             d["n"] = str(n)
             d["actual"] = actual
             args["freq"] = actual
-        y,v,dc = generate(fs,d["shape"],int(d["n"]),cycles=int(d["cycles"]),
+        y,v,dc = generate(fs,d["shape"],int(d["n"]),
                           data=d["data"],high_z=d["load"]=="High Z",**args)
         config = (c["clock"],fs,c["ref"],c["mode"],v,dc)
+        trigger = self.trigger_plan(c["mode"])
+        if trigger:
+            if trigger[0]=="Timer" and trigger[1]+1e-10 < len(y)*1e6/fs:
+                raise ValueError(f"Timer period must allow the full {len(y)*1e6/fs:.8g} µs record.")
+            config += (trigger,)
         return y,config,d,c
 
     def preview(self,show=True):
         self.preview_timer.stop()
         try:
             y,config,d,c = self.build()
-            clock,fs,ref,mode,v,dc = config
+            clock,fs,ref,mode,v,dc = config[:6]
             n = len(y)
             volts = y.astype(float)*float(d["amp"])/2+float(d["offset"])
             fft = abs(np.fft.rfft(volts))*2/n
@@ -437,8 +535,11 @@ class Window(QMainWindow):
                 f"Record {n/fs*1e6:.7g} µs   ·   repeat {fs/n:,.7g} Hz in continuous mode   ·   AC peak bin {peak*fs/n:,.10g} Hz at {fft[peak]:.5g} Vpk\n"
                 f"Sample range {volts.min():.5g} to {volts.max():.5g} V at {d['load']}   ·   AWG {v:g} Vpp / {dc:g} V offset")
             coherent = abs(count-round(count))<1e-8
-            if d["shape"]=="Sine" and coherent and mode=="Continuous":
-                warning = reference(fs*round(count)/n,v) if d["load"]=="50 Ω" and dc==0 else "Reference requires 50 Ω and zero offset."
+            if mode!="Continuous":
+                warning = ("Gate controls playback duration." if mode=="Gated" else
+                           f"One trigger plays the full {n/fs*1e6:.7g} µs record. Allow time to rearm.")
+            elif d["shape"]=="Sine" and coherent:
+                warning = reference(fs*round(count)/n,v) if d["load"]=="50 Ω" and dc==0 else "Scope preview. The 83650B reference test requires 50 Ω and zero offset."
             else:
                 warning = "Not qualified as a continuous microwave reference."
             if not coherent and d["shape"] in SHAPES[:4]:
@@ -537,8 +638,18 @@ class Window(QMainWindow):
         if old!=key:
             self.note("Upload this exact preview and configuration first.")
             return
-        clock,fs,ref,mode,v,dc = config
+        clock,fs,ref,mode,v,dc = config[:6]
         extra = "Confirm external signal compatibility measured at 50 Ω." if "External" in (clock,ref) else ""
+        if len(config)>6:
+            trigger = config[6]
+            if trigger[0]=="Timer":
+                extra += f"\nInternal trigger period {trigger[1]:g} µs."
+            else:
+                _,level,polarity,ohms = trigger
+                direction = self.trigger["gate" if mode=="Gated" else "edge"].currentText()
+                extra += f"\nTRIG IN will change to {ohms} Ω, {level:g} V, {direction}. Confirm source compatibility."
+        elif mode!="Continuous":
+            extra += "\nTrigger settings remain as configured on the AWG."
         if self.confirm(f"Load {name} on CH{ch} at {v:g} Vpp, offset {dc:g} V into 50 Ω.\n"
                         f"Both channels share {clock} clock ({fs} Hz), {ref} reference and {mode} mode.\n"
                         f"{extra}\nConfirm normal output path, no added signals and outputs off. Apply?"):
@@ -573,6 +684,9 @@ def reference(f,v):
 if __name__=="__main__":
     app = QApplication(sys.argv)
     window = Window()
+    if "--laser65" in sys.argv:
+        window.preset.setCurrentText("F   65 MHz laser to 10 MHz")
+        window.apply_preset()
     window.show()
     sys.exit(app.exec())
 

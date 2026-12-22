@@ -24,6 +24,28 @@ def waveform_label(reply):
     return fields[0] if fields and fields[0] else "(no waveform)"
 
 
+def trigger_commands(mode, trigger):
+    """AWG510/520 programmer manual, Trigger commands, pp. 2-85 to 2-89."""
+    if not trigger:
+        return []
+    if mode not in ("Triggered","Enhanced","Gated"):
+        raise ValueError("Continuous playback does not use a trigger.")
+    prefix = "TRIGger:SEQuence:"
+    if trigger[0]=="Timer":
+        us = trigger[1]
+        if mode=="Gated" or not 1 <= us <= 10000000:
+            raise ValueError("Use a timer period of 1 to 10,000,000 µs in triggered or enhanced mode.")
+        return [prefix+"SOURce INTernal",prefix+f"TIMer {us*1e-6:.12g}"]
+    source,level,edge,ohms = trigger
+    if source!="External" or ohms not in (50,1000) or edge not in ("POSitive","NEGative"):
+        raise ValueError("Invalid trigger source, polarity or impedance.")
+    if not -5 <= level <= 5 or abs(level*10-round(level*10))>1e-8:
+        raise ValueError("Trigger level must be −5 to +5 V in 0.1 V steps.")
+    setting = "POLarity" if mode=="Gated" else "SLOPe"
+    return [prefix+"SOURce EXTernal", prefix+f"IMPedance {ohms}",
+            prefix+f"LEVel {level:.1f}", prefix+setting+" "+edge]
+
+
 class AWG:
     link = None
     discover = staticmethod(discover)
@@ -60,9 +82,20 @@ class AWG:
         return f"CH1 {a}   ·   CH2 {b}   ·   state "+{"0":"stopped","1":"waiting","2":"running"}.get(state,state)
 
     def settings(self):
-        lines = [self.status(), "Sample source "+self.q("AWGControl:CLOCk:SOURce")+
-                 "   ·   rate setting "+self.q("SOURce1:FREQuency")+" Hz (unmeasured)   ·   ref "+
-                 self.q("SOURce1:ROSCillator:SOURce")+"   ·   "+self.q("AWGControl:RMODe")]
+        source = self.q("AWGControl:CLOCk:SOURce")
+        mode = self.q("AWGControl:RMODe")
+        rate = ("external rate unmeasured" if source.upper().startswith("EXT") else
+                "set rate "+self.q("SOURce1:FREQuency")+" Hz")
+        lines = [self.status(), f"Sample source {source}   ·   {rate}   ·   ref "+
+                 self.q("SOURce1:ROSCillator:SOURce")+"   ·   "+mode]
+        if not mode.upper().startswith("CONT"):
+            def tr(key):
+                return self.q("TRIGger:SEQuence:"+key)
+            if tr("SOURce").upper().startswith("INT"):
+                lines.append(f"Trigger timer {float(tr('TIMer'))*1e6:g} µs")
+            else:
+                key = "POLarity" if mode.upper().startswith("GAT") else "SLOPe"
+                lines.append(f"TRIG IN   ·   {tr('IMPedance')} Ω   ·   {tr('LEVel')} V   ·   {key} {tr(key)}")
         for ch in (1,2):
             src = f"SOURce{ch}:"
             name = waveform_label(self.link.ask(src+"FUNCtion:USER?"))
@@ -111,7 +144,8 @@ class AWG:
         if self.files.get(ch)!=(name,self.directory(),config):
             raise RuntimeError("Upload again in the current directory.")
         self.normal(ch)
-        clock,fs,ref,mode,v,dc = config
+        clock,fs,ref,mode,v,dc = config[:6]
+        trigger = trigger_commands(mode,config[6] if len(config)>6 else None)
         src = f"SOURce{ch}:"
         # Probe clock support before applying anything on older firmware.
         self.q("AWGControl:CLOCk:SOURce")
@@ -122,6 +156,7 @@ class AWG:
             commands.append(f"SOURce1:FREQuency {fs:.12g}")
         commands.extend([f"{src}VOLTage {v:.3f}",f"{src}VOLTage:OFFSet {dc:.3f}",
                          "AWGControl:RMODe "+mode])
+        commands.extend(trigger)
         for cmd in commands:
             self.link.write(cmd)
             self.check()

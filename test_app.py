@@ -1,7 +1,7 @@
 import unittest
 import struct
 from gui import QApplication,Window,read,put
-from driver import wfm,block,waveform_label
+from driver import wfm,block,waveform_label,trigger_commands
 from waveforms import generate
 
 
@@ -21,6 +21,46 @@ class Format(unittest.TestCase):
 
 
 class Interface(unittest.TestCase):
+    def test_clock_and_trigger_controls(self):
+        app=QApplication.instance() or QApplication([])
+        w=Window()
+        try:
+            w.preset.setCurrentText("F   65 MHz laser to 10 MHz")
+            w.apply_preset()
+            self.assertFalse(w.clock_form.isRowVisible(w.clock["internal"]))
+            self.assertFalse(w.clock_form.isRowVisible(w.clock["ref"]))
+            self.assertTrue(w.clock_form.isRowVisible(w.clock["external"]))
+            self.assertFalse(w.trigger_form.isRowVisible(w.trigger["source"]))
+            self.assertEqual(w.build()[1],("External",65e6,"Internal","Continuous",.25,0))
+            put(w.clock["internal"],"")
+            self.assertEqual(len(w.build()[0]),520)
+            put(w.clock["mode"],"Triggered")
+            self.assertEqual(len(w.build()[1]),6)
+            put(w.trigger["source"],"External")
+            self.assertTrue(w.trigger_form.isRowVisible(w.trigger["edge"]))
+            put(w.trigger["level"],"0.35")
+            self.assertRaises(ValueError,w.build)
+            put(w.trigger["level"],"0.3")
+            self.assertIn("SLOPe POSitive",trigger_commands("Triggered",w.build()[1][6])[-1])
+            put(w.clock["mode"],"Gated")
+            self.assertFalse(w.trigger_form.isRowVisible(w.trigger["edge"]))
+            self.assertTrue(w.trigger_form.isRowVisible(w.trigger["gate"]))
+            put(w.trigger["gate"],"Below level")
+            self.assertIn("POLarity NEGative",trigger_commands("Gated",w.build()[1][6])[-1])
+            put(w.clock["mode"],"Triggered")
+            put(w.trigger["source"],"Timer")
+            put(w.trigger["period"],5)
+            self.assertRaises(ValueError,w.build)
+            put(w.trigger["period"],100)
+            self.assertIn("TIMer 0.0001",trigger_commands("Triggered",w.build()[1][6])[-1])
+            put(w.clock["mode"],"Gated")
+            self.assertEqual(read(w.trigger["source"]),"Keep front panel")
+            put(w.clock["clock"],"Internal")
+            self.assertTrue(w.clock_form.isRowVisible(w.clock["ref"]))
+            self.assertFalse(w.clock_form.isRowVisible(w.clock["external"]))
+        finally:
+            w.close()
+
     def test_auto_square_and_manual(self):
         from PySide6.QtTest import QTest
         app=QApplication.instance() or QApplication([])
