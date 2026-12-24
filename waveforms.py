@@ -1,7 +1,7 @@
 import ast
 import operator
 import numpy as np
-from sync import MAX
+from sync import MAX, divider_record
 
 SHAPES = ["Sine", "Square", "Pulse", "Gaussian pulse", "Sine burst", "Arbitrary", "Expression", "CSV"]
 OPS = {ast.Add:operator.add, ast.Sub:operator.sub, ast.Mult:operator.mul,
@@ -29,13 +29,29 @@ def expression(source, t, f, phase):
     return np.broadcast_to(visit(tree.body), t.shape)
 
 
-def generate(fs, shape="Sine", n=520, freq=10e6, amp=.5, offset=0, phase=0,
-             width=1e-6, duty=50, delay=0, cycles=5, data="", high_z=False):
+def levels(amp, offset, high_z):
     scale = 2 if high_z else 1
     v, dc = amp/scale, offset/scale
     if not (.02 <= v <= 2 and abs(dc)<=1 and
             all(abs(x*1000-round(x*1000))<1e-7 for x in (v,dc))):
         raise ValueError("50 Ω equivalent requires 0.020–2 Vpp, ±1 V offset, 1 mV steps.")
+    return v,dc
+
+
+def divider_sine(value, amp=.5, offset=0, phase=0, high_z=False):
+    n,m = divider_record(value)
+    v,dc = levels(amp,offset,high_z)
+    if not np.isfinite(phase):
+        raise ValueError("Enter a finite phase in degrees.")
+    # Wrap in integer sample space to repeat the same phases exactly.
+    turns = (np.arange(n,dtype=np.int64)*m % n)/n
+    y = np.sin(2*np.pi*turns + np.radians(phase % 360))
+    return y.astype("<f4"),v,dc,m
+
+
+def generate(fs, shape="Sine", n=520, freq=10e6, amp=.5, offset=0, phase=0,
+             width=1e-6, duty=50, delay=0, cycles=5, data="", high_z=False):
+    v,dc = levels(amp,offset,high_z)
     if not (50e3<=fs<=1e9 and 256<=n<=MAX and n%4==0):
         raise ValueError("Use 256–4,194,048 points in steps of 4 and 50 kHz–1 GHz.")
     if not 0<freq<fs/2 or not 0<=delay<n/fs or not np.isfinite(phase):

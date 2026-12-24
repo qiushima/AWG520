@@ -7,8 +7,8 @@ from PySide6.QtWidgets import *
 import pyqtgraph as pg
 from config import PRESETS, DEFAULT
 from journal import log
-from waveforms import generate, SHAPES
-from sync import optimize, MAX, auto_record
+from waveforms import generate, divider_sine, SHAPES
+from sync import optimize, MAX, auto_record, divider_record
 from driver import trigger_commands
 
 
@@ -146,10 +146,11 @@ class Window(QMainWindow):
         panel.setObjectName("panel")
         scroll.setWidget(panel)
         left = QVBoxLayout(panel)
+        self.output_mode = fields(left,[("mode","Design mode",["Frequency","Divider"])])["mode"]
         line = row(left)
         self.preset = combo(PRESETS)
         line.addWidget(self.preset)
-        button(line,"Use preset",self.apply_preset)
+        self.use_preset = button(line,"Use preset",self.apply_preset)
         label(left,"SHARED CLOCK   /   BOTH CHANNELS","info")
         self.clock = fields(left,[
             ("clock","Sample source",["Internal","External"]),
@@ -159,6 +160,9 @@ class Window(QMainWindow):
             ("ref","10 MHz reference",["Internal","External"]),
             ("mode","Run mode",["Continuous","Triggered","Gated","Enhanced"])])
         self.clock_form = left.itemAt(left.count()-1).layout()
+        self.estimate = QLineEdit()
+        self.estimate.setPlaceholderText("Optional, preview only")
+        self.clock_form.addRow("Clock estimate · Hz",self.estimate)
         self.clock_hint = label(left,"","info")
         self.trigger = fields(left,[
             ("source","Trigger source",["Keep front panel","External","Timer"]),
@@ -171,6 +175,8 @@ class Window(QMainWindow):
         self.run_hint = label(left)
         self.tabs = QTabWidget()
         left.addWidget(self.tabs)
+        self.dividers = []
+        self.frequency_tools = []
         for ch in (1,2):
             page = QWidget()
             self.tabs.addTab(page,f"CH{ch}")
@@ -196,14 +202,19 @@ class Window(QMainWindow):
             info.setWordWrap(True)
             info.setTextFormat(Qt.PlainText)
             grid.insertRow(3,info)
+            divider = QLineEdit("13")
+            divider.setToolTip("13 means divide by 13. For two cycles every 13 clock ticks, enter 2/13.")
+            grid.insertRow(0,"Divisor or ratio",divider)
+            self.dividers.append(divider)
             self.auto_boxes.append(auto)
             self.point_notes.append(info)
             widgets["width"].textEdited.connect(lambda _,w=widgets:self.pulse(w,False))
             for key in ("freq","duty"):
                 widgets[key].textEdited.connect(lambda _,w=widgets:self.pulse(w,True))
-            button(form,"Set frequency from cycles per record…",self.from_cycles)
-            button(form,"Import CSV…",self.csv)
-            label(form,"Levels = offset ± Vpp/2. CSV requires one normalized column.")
+            self.frequency_tools.append([
+                button(form,"Set frequency from cycles per record…",self.from_cycles),
+                button(form,"Import CSV…",self.csv),
+                label(form,"Levels = offset ± Vpp/2. CSV requires one normalized column.")])
             form.addStretch()
         left.addStretch()
         right = QVBoxLayout()
@@ -253,10 +264,15 @@ class Window(QMainWindow):
         self.console.setFixedHeight(76)
         main.addWidget(self.console)
         self.tabs.currentChanged.connect(lambda:self.preview())
+        self.output_mode.currentTextChanged.connect(self.change_design)
+        self.estimate.textChanged.connect(self.dirty)
+        self.estimate.textChanged.connect(self.update_both)
         for group in [*self.pages,self.clock,self.laser,self.trigger]:
             for w in group.values():
                 (w.currentTextChanged if isinstance(w,QComboBox) else w.textChanged).connect(self.dirty)
         for i,w in enumerate(self.pages):
+            self.dividers[i].textChanged.connect(self.dirty)
+            self.dividers[i].textChanged.connect(lambda _,idx=i:self.update_points(idx))
             self.auto_boxes[i].toggled.connect(lambda _,idx=i:self.update_points(idx))
             w["shape"].currentTextChanged.connect(lambda _,idx=i:self.update_wave_fields(idx))
             self.update_wave_fields(i)
@@ -274,12 +290,34 @@ class Window(QMainWindow):
         self.controls()
         self.preview()
 
+    @property
+    def dividing(self):
+        return read(self.output_mode)=="Divider"
+
+    def change_design(self):
+        self.dirty()
+        self.preset.setVisible(not self.dividing)
+        self.use_preset.setVisible(not self.dividing)
+        self.views.setTabVisible(1,not self.dividing)
+        self.update_modes()
+        for i in range(2):
+            self.update_wave_fields(i)
+        self.preview()
+
     def update_wave_fields(self,i):
         w = self.pages[i]
-        shape = read(w["shape"])
+        shape = "Sine" if self.dividing else read(w["shape"])
+        grid = self.wave_forms[i]
+        grid.setRowVisible(self.dividers[i],self.dividing)
+        grid.setRowVisible(3,not self.dividing)  # Points and Auto share a layout.
+        for widget in self.frequency_tools[i]:
+            widget.setVisible(not self.dividing)
         if shape=="Pulse":
             self.pulse(w,True)
         for key,active in {
+            "shape":not self.dividing,
+            "freq":not self.dividing,
+            "delay":not self.dividing,
             "width":shape in ("Pulse","Gaussian pulse"),
             "duty":shape in ("Square","Pulse"),
             "cycles":shape=="Sine burst",
@@ -291,11 +329,16 @@ class Window(QMainWindow):
     def update_modes(self):
         external = read(self.clock["clock"])=="External"
         laser = self.views.currentIndex()==1
+        self.clock_form.setRowVisible(self.estimate,self.dividing)
+        for key in ("clock","mode"):
+            self.clock_form.setRowVisible(self.clock[key],not self.dividing)
         for key in ("internal","ref"):
-            self.clock_form.setRowVisible(self.clock[key],not external)
+            self.clock_form.setRowVisible(self.clock[key],not self.dividing and not external)
         for key in ("external","origin"):
-            self.clock_form.setRowVisible(self.clock[key],external or laser)
-        if external:
+            self.clock_form.setRowVisible(self.clock[key],not self.dividing and (external or laser))
+        if self.dividing:
+            hint = "EXT CLOCK IN · Continuous sine. Enter 13 for ÷13 or 2/13 for two cycles per 13 clock ticks. The estimate only affects preview calculations."
+        elif external:
             hint = "EXT CLOCK IN sets sample timing. Enter Hz for calculations only. Reference stays internal."
         elif laser:
             hint = "EXT CLOCK IN is for the optimizer only until you stage its result."
@@ -304,7 +347,7 @@ class Window(QMainWindow):
         else:
             hint = "Internal clock. No clock cable needed."
         self.clock_hint.setText(hint)
-        mode = read(self.clock["mode"])
+        mode = "Continuous" if self.dividing else read(self.clock["mode"])
         gated = mode=="Gated"
         selector = self.trigger["source"]
         selector.model().item(2).setEnabled(not gated)
@@ -364,6 +407,17 @@ class Window(QMainWindow):
 
     def update_points(self,i):
         w,box,info = self.pages[i],self.auto_boxes[i],self.point_notes[i]
+        if self.dividing:
+            try:
+                n,m = divider_record(read(self.dividers[i]))
+                info.setStyleSheet("color:#00686a")
+                info.setText(f"{m:,} sine cycles in {n:,} samples · continuous")
+                if i==self.tabs.currentIndex() and n<=100000:
+                    self.preview_timer.start(350)
+            except ValueError as e:
+                info.setStyleSheet("color:#963c12")
+                info.setText(str(e))
+            return
         supported = read(w["shape"]) in SHAPES[:4]
         box.setEnabled(supported)
         automatic = supported and box.isChecked()
@@ -436,6 +490,7 @@ class Window(QMainWindow):
                 self.note(str(e))
 
     def apply_preset(self):
+        put(self.output_mode,"Frequency")
         d = PRESETS[read(self.preset)]
         if d.get("measured"):
             self.views.setCurrentIndex(1)
@@ -489,6 +544,14 @@ class Window(QMainWindow):
     def build(self):
         w = self.pages[self.channel-1]
         d = {k:read(v) for k,v in w.items()}
+        if self.dividing:
+            value = read(self.dividers[self.channel-1])
+            y,v,dc,m = divider_sine(value,float(d["amp"]),float(d["offset"]),
+                                    float(d["phase"]),d["load"]=="High Z")
+            d = dict(shape="Sine",n=str(len(y)),ratio=value,m=m,amp=d["amp"],
+                     offset=d["offset"],phase=d["phase"],load=d["load"])
+            config = ("External",None,"Internal","Continuous",v,dc)
+            return y,config,d,dict(clock="External",ref="Internal",mode="Continuous",origin="Estimated")
         c = {k:read(v) for k,v in self.clock.items()}
         if c["clock"]=="External":
             c["ref"]="Internal"
@@ -529,23 +592,49 @@ class Window(QMainWindow):
             fft[0] /= 2
             fft[-1] /= 2
             peak = 1+int(np.argmax(fft[1:]))
-            count = float(d.get("actual",d["freq"]))*n/fs
-            note = "Configured" if clock=="Internal" else c["origin"]
-            self.summary.setText(f"CH{self.channel}   /   calculated, unmeasured   ·   {note} {fs:,.9g} Hz   ·   {n:,} samples\n"
-                f"Record {n/fs*1e6:.7g} µs   ·   repeat {fs/n:,.7g} Hz in continuous mode   ·   AC peak bin {peak*fs/n:,.10g} Hz at {fft[peak]:.5g} Vpk\n"
+            if "ratio" in d:
+                count = d["m"]
+                estimate = read(self.estimate)
+                fs = float(estimate) if estimate else None
+                if fs is not None and not 10e6<=fs<=900e6:
+                    raise ValueError("Leave the estimate blank or enter 10–900 MHz in Hz.")
+            else:
+                count = float(d.get("actual",d["freq"]))*n/fs
+            if fs is None:
+                timing = (f"EXT CLOCK IN × {count}/{n}   ·   {n:,} samples\n"
+                          "Frequency follows the clock. Enter an optional estimate to display Hz.")
+            else:
+                note = "Configured" if clock=="Internal" else c["origin"]
+                timing = (f"{note} {fs:,.10g} Hz   ·   {n:,} samples\n"
+                          f"Record {n/fs*1e6:.7g} µs   ·   repeat {fs/n:,.7g} Hz in continuous mode   ·   AC peak bin {peak*fs/n:,.10g} Hz at {fft[peak]:.5g} Vpk")
+            self.summary.setText(f"CH{self.channel}   /   calculated, unmeasured   ·   {timing}\n"
                 f"Sample range {volts.min():.5g} to {volts.max():.5g} V at {d['load']}   ·   AWG {v:g} Vpp / {dc:g} V offset")
             coherent = abs(count-round(count))<1e-8
             if mode!="Continuous":
                 warning = ("Gate controls playback duration." if mode=="Gated" else
                            f"One trigger plays the full {n/fs*1e6:.7g} µs record. Allow time to rearm.")
-            elif d["shape"]=="Sine" and coherent:
-                warning = reference(fs*round(count)/n,v) if d["load"]=="50 Ω" and dc==0 else "Scope preview. The 83650B reference test requires 50 Ω and zero offset."
+            elif d["shape"]=="Sine" and coherent and round(count)>0:
+                m = round(count)
+                warning = reference(fs*m/n if fs is not None else None,v)
+                if d["load"]!="50 Ω" or dc!=0:
+                    warning += " For reference use, select 50 Ω and zero offset."
+                if clock=="External":
+                    low,high = max(10e6,(REF_HZ-REF_TOL)*n/m),min(900e6,(REF_HZ+REF_TOL)*n/m)
+                    if low<=high:
+                        warning += f"\nFor this record, EXT CLOCK IN must be {low:,.2f}–{high:,.2f} Hz for a 10 MHz reference."
+                    else:
+                        warning += "\nThis ratio cannot reach the reference window with a supported external clock."
+                    if c["origin"]=="Assumed":
+                        warning += " Clock assumed. Use measured Hz with preset C."
             else:
                 warning = "Not qualified as a continuous microwave reference."
             if not coherent and d["shape"] in SHAPES[:4]:
                 warning += " Fractional cycles truncate at the record boundary."
             self.warning.setText(warning)
-            for plot,a,dx,color in [(self.plots[0],volts,1/fs,"#56e1ce"),(self.plots[1],fft,fs/n,"#ffbf66")]:
+            self.plots[0].setLabel("bottom","Time" if fs else "Sample index",units="s" if fs else "")
+            self.plots[1].setLabel("bottom","Frequency" if fs else "Cycles per sample",units="Hz" if fs else "")
+            scale = fs or 1
+            for plot,a,dx,color in [(self.plots[0],volts,1/scale,"#56e1ce"),(self.plots[1],fft,scale/n,"#ffbf66")]:
                 plot.clear()
                 plot.plot(np.arange(len(a))*dx,a,pen=color,autoDownsample=True,
                           symbol="o" if len(a)<=1500 else None,symbolSize=4,symbolBrush=color,symbolPen=None)
@@ -627,10 +716,12 @@ class Window(QMainWindow):
         y,config,d,c = record
         ch = self.channel
         key = hashlib.sha256(y).digest(),config
+        detail = ""
+        if "ratio" in d:
+            detail = f"Continuous sine at EXT CLOCK IN × {d['m']}/{len(y)}. No rate programmed.\n"
+        elif "actual" in d:
+            detail = f"Requested {d['freq']} Hz. Calculated {d['actual']:.12g} Hz.\n"
         if op=="upload":
-            detail = ""
-            if "actual" in d:
-                detail = f"Requested {d['freq']} Hz. Calculated {d['actual']:.12g} Hz.\n"
             if self.confirm(detail+f"Write a new {len(y):,}-sample WFM file to the current AWG disk directory? No load or activation."):
                 self.send(op,ch,y,key)
             return
@@ -650,8 +741,9 @@ class Window(QMainWindow):
                 extra += f"\nTRIG IN will change to {ohms} Ω, {level:g} V, {direction}. Confirm source compatibility."
         elif mode!="Continuous":
             extra += "\nTrigger settings remain as configured on the AWG."
-        if self.confirm(f"Load {name} on CH{ch} at {v:g} Vpp, offset {dc:g} V into 50 Ω.\n"
-                        f"Both channels share {clock} clock ({fs} Hz), {ref} reference and {mode} mode.\n"
+        rate = f" ({fs} Hz)" if fs is not None else ""
+        if self.confirm(detail+f"Load {name} on CH{ch} at {v:g} Vpp, offset {dc:g} V into 50 Ω.\n"
+                        f"Both channels share {clock} clock{rate}, {ref} reference and {mode} mode.\n"
                         f"{extra}\nConfirm normal output path, no added signals and outputs off. Apply?"):
             self.send(op,ch,name,config)
 
@@ -674,11 +766,18 @@ class Window(QMainWindow):
         self.thread.wait()
 
 
+REF_HZ, REF_TOL = 10_000_000, 100
+
+
 def reference(f,v):
     power = 10*math.log10(v*v/.4)
-    ok = abs(f-10e6)<=100 and 0<=power<=10
-    return (f"Expected {f:,.9f} Hz   ·   ideal sine {power:+.3f} dBm into 50 Ω   ·   "
-            + ("Within nominal limits. Verify at receiver." if ok else "WARNING outside 10 MHz ±100 Hz or 0 to +10 dBm."))
+    frequency = "Unknown frequency"
+    if f is not None:
+        status = "in range" if abs(f-REF_HZ)<=REF_TOL else "OUT OF RANGE"
+        frequency = f"{f:,.6f} Hz (Δ {f-REF_HZ:+,.6f} Hz) · {status}"
+    level = "in range" if 0<=power<=10 else "OUT OF RANGE"
+    return (f"83650B REF IN · {frequency} [10 MHz ±100 Hz]\n"
+            f"Ideal sine into 50 Ω · {power:+.3f} dBm · {level} [0 to +10 dBm]. Verify at receiver.")
 
 
 if __name__=="__main__":

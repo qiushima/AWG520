@@ -1,11 +1,26 @@
 import unittest
 import struct
-from gui import QApplication,Window,read,put
+from gui import QApplication,Window,read,put,reference
 from driver import wfm,block,waveform_label,trigger_commands
 from waveforms import generate
 
 
 class Format(unittest.TestCase):
+    def test_external_load_uses_the_input_clock(self):
+        from unittest.mock import Mock
+        from driver import AWG
+        awg = Mock()
+        config = ("External",None,"Internal","Continuous",1,0)
+        awg.files = {1:("TEST.WFM",awg.directory.return_value,config)}
+        AWG.load(awg,1,"TEST.WFM",config)
+        commands = [call.args[0] for call in awg.link.write.call_args_list]
+        self.assertIn("AWGControl:CLOCk:SOURce External",commands)
+        self.assertIn("AWGControl:RMODe Continuous",commands)
+        for cmd in commands:
+            self.assertNotIn("FREQUENCY",cmd.upper())
+            self.assertNotIn("TRIGGER",cmd.upper())
+            self.assertNotIn("OUTPUT",cmd.upper())
+
     def test_live_reply_format(self):
         self.assertEqual(waveform_label('"/sample.wfm","MAIN"'),"/sample.wfm")
         self.assertEqual(waveform_label('"","MAIN"'),"(no waveform)")
@@ -21,6 +36,58 @@ class Format(unittest.TestCase):
 
 
 class Interface(unittest.TestCase):
+    def test_divider_mode(self):
+        app=QApplication.instance() or QApplication([])
+        w=Window()
+        try:
+            put(w.clock["mode"],"Triggered")
+            put(w.clock["external"],"")
+            put(w.pages[0]["freq"],"")
+            put(w.output_mode,"Divider")
+            self.assertFalse(w.wave_forms[0].isRowVisible(w.pages[0]["freq"]))
+            self.assertFalse(w.trigger_form.isRowVisible(w.trigger["source"]))
+            self.assertTrue(w.clock_form.isRowVisible(w.estimate))
+            self.assertIn("Unknown frequency",w.warning.text())
+            put(w.dividers[0],"2/13")
+            y,config,d,_=w.preview()
+            self.assertEqual((len(y),d["m"]),(260,40))
+            self.assertEqual(config,("External",None,"Internal","Continuous",.5,0))
+            put(w.estimate,65086871)
+            actual=w.preview()
+            self.assertEqual(actual[0].tobytes(),y.tobytes())
+            self.assertEqual(actual[1],config)
+            self.assertIn("+13,364.769231 Hz",w.warning.text())
+            self.assertIn("64,999,350.00",w.warning.text())
+            w.tabs.setCurrentIndex(1)
+            self.assertEqual(w.build()[2]["m"],20)
+            put(w.output_mode,"Frequency")
+            self.assertEqual(read(w.clock["mode"]),"Triggered")
+            self.assertTrue(w.trigger_form.isRowVisible(w.trigger["source"]))
+        finally:
+            w.close()
+
+    def test_reference_window(self):
+        for f in (9999900,10000100):
+            self.assertNotIn("OUT OF RANGE",reference(f,1))
+        self.assertEqual(reference(10000101,1).count("OUT OF RANGE"),1)
+        self.assertEqual(reference(10000000,.5).count("OUT OF RANGE"),1)
+        self.assertEqual(reference(9999899,.5).count("OUT OF RANGE"),2)
+
+    def test_measured_laser_reference(self):
+        app=QApplication.instance() or QApplication([])
+        w=Window()
+        try:
+            put(w.clock["external"],65086871)
+            put(w.clock["origin"],"Measured by user")
+            w.preset.setCurrentIndex(2)
+            w.apply_preset()
+            y,config,d,_=w.build()
+            self.assertEqual(config,("External",65086871,"Internal","Continuous",1,0))
+            self.assertLess(abs(d["actual"]-10e6),.001)
+            self.assertNotIn("OUT OF RANGE",w.warning.text())
+        finally:
+            w.close()
+
     def test_clock_and_trigger_controls(self):
         app=QApplication.instance() or QApplication([])
         w=Window()

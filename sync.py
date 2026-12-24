@@ -1,8 +1,26 @@
 from fractions import Fraction
-from math import isfinite, floor
+from math import isfinite, floor, lcm
 import numpy as np
 
 MAX = 4_194_048
+
+
+def divider_record(value):
+    """Return samples and cycles for an exact output / EXT CLOCK IN ratio."""
+    parts = [s.strip() for s in value.split("/")]
+    if len(parts)==1:
+        parts.insert(0,"1")
+    if len(parts)!=2 or not all(s.isdecimal() and len(s)<=16 for s in parts):
+        raise ValueError("Enter a divisor such as 13 or a ratio such as 2/13.")
+    a,b = map(int,parts)
+    if not 0 < 2*a < b:
+        raise ValueError("Use a positive output / clock ratio below 1/2.")
+    ratio = Fraction(a,b)
+    unit = lcm(ratio.denominator,4)
+    n = unit*((256+unit-1)//unit)
+    if n > MAX:
+        raise ValueError("Exact ratio exceeds AWG memory. Use a smaller denominator.")
+    return n, n//ratio.denominator*ratio.numerator
 
 
 def auto_record(fs, target, delay=0, preferred=None):

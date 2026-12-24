@@ -18,6 +18,18 @@ py -3.12 -m venv .venv
 
 ## Operating sequence
 
+Choose **Design mode** before generating the preview.
+
+| Goal | Mode | Settings |
+|---|---|---|
+| Check whether the output follows the laser clock | Divider | Enter `13` or `1/13` for one sine cycle per 13 ticks. Leave **Clock estimate · Hz** blank. |
+| Reproduce the original 65 MHz conversion | Divider | Enter `2/13`. An optional estimate of `65086871` Hz reveals an output of 10,013,364.77 Hz, about 13.365 kHz above target. |
+| Generate a reference near 10 MHz | Frequency | Choose **External** as sample source. Enter the measured EXT CLOCK IN rate in Hz, choose **Measured by user**, select **C   Microwave reference** and click **Use preset**. |
+
+Divider uses EXT CLOCK IN and continuous playback for both channels. Each channel has its own ratio. The preview uses sample index and cycles per sample until you enter a clock estimate. Changing the estimate leaves the waveform and hardware settings unchanged. The program fits whole cycles to the shortest legal record and rejects unsupported ratios. Switching design modes only edits the local setup.
+
+For example, with a measured clock of 65,086,871 Hz, preset C fits 176,411 cycles into 1,148,204 samples for a calculated 9,999,999.999983 Hz. Verify the measured frequency and level after filtering at the receiver. Both designs track changes in the physical sample clock proportionally. If the clock center changes, measure again and regenerate the frequency-mode record. A preview within limits cannot confirm hardware lock.
+
 **Start Laser 65 MHz.cmd** opens Preset F with external sampling, an assumed 65 MHz clock and a 10 MHz continuous sine at 0.5 Vpp into a high-impedance scope. Opening the launcher does not connect or enable outputs. This 80-cycle, 520-point record produces 2/13 of the actual incoming rate. The GUI does not measure or correct clock drift.
 
 ![65 MHz laser setup](clock-preview.png)
@@ -52,7 +64,7 @@ The [Tektronix datasheet](https://www.tek.com/en/datasheet/awg520) specifies 256
 
 The synchronization tab minimizes absolute frequency error across valid N using the nearest positive integer M strictly below Nyquist. Exact ties favor shorter records. At 65 MHz both 40/260 and 80/520 give exactly 10 MHz in the model. The first images are at 55 and 75 MHz. Verify filtering, spurs, timing jitter, phase coherence and receiver power experimentally. Triggering ten cycles every microsecond does not guarantee continuity.
 
-The GUI uses the supplied 83650B acceptance window of 10 MHz ±100 Hz and 0 to +10 dBm into 50 Ω. Verify the receiver documentation before connection. Ideal sine power is Vpp²/(8 × 50) watts. A and B give −2.04 dBm, below that window. C gives +3.98 dBm before losses. The load selector describes the voltage at the chosen receiver. High Z assumes twice the terminated voltage, so the program halves the AWG settings. Switching physical loads changes actual voltage. Normal output accepts 20 mV–2 Vpp and ±1 V DC in 1 mV steps into 50 Ω.
+The GUI checks the [83650B reference input specifications, page 6](https://testequipment.center/Product_Documents/Agilent-83650B-Specifications-99C31.pdf#page=6) separately for frequency (10 MHz ±100 Hz) and level (0 to +10 dBm into 50 Ω). Verify the receiver documentation before connection. Ideal sine power is Vpp²/(8 × 50) watts. A and B give −2.04 dBm, below that window. C gives +3.98 dBm before losses. The load selector describes the voltage at the chosen receiver. High Z assumes twice the terminated voltage, so the program halves the AWG settings. Switching physical loads changes actual voltage. Normal output accepts 20 mV–2 Vpp and ±1 V DC in 1 mV steps into 50 Ω.
 
 ## Protocol references
 

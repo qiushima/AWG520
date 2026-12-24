@@ -1,11 +1,27 @@
 import unittest
 import tempfile
 import numpy as np
-from sync import optimize,MAX,auto_record
-from waveforms import generate,SHAPES
+from sync import optimize,MAX,auto_record,divider_record
+from waveforms import generate,SHAPES,divider_sine
 
 
 class Calculations(unittest.TestCase):
+    def test_exact_dividers(self):
+        for value,n,m in [("13",260,20),("1/13",260,20),("2/13",260,40),
+                          ("80 / 520",260,40),("10",260,26),("4",256,64)]:
+            self.assertEqual(divider_record(value),(n,m))
+            y,v,dc,cycles = divider_sine(value,1,.2,90,True)
+            self.assertEqual((len(y),cycles,v,dc),(n,m,.5,.1))
+            self.assertEqual(np.argmax(abs(np.fft.rfft(y))),m)
+            self.assertAlmostEqual(y[0],1)
+        self.assertAlmostEqual(65086871*40/260,10013364.76923077)
+
+    def test_invalid_dividers(self):
+        for s in ("","0","1","2","-3","1/0","0/13","3/4","1.5","1/2/3",str(MAX+1)):
+            self.assertRaises(ValueError,divider_record,s)
+        self.assertRaises(ValueError,divider_sine,"13",phase=float("nan"))
+        self.assertRaises(ValueError,divider_sine,"13",amp=3)
+
     def test_auto_points(self):
         for f,n,m in [(1000,65000,1),(5000,13000,1),(10000,6500,1),
                       (100000,1300,2),(1e6,260,4)]:
