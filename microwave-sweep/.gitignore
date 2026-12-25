@@ -1,0 +1,6 @@
+Sweep data/
+*.csv
+*.png
+*.log
+.venv/
+__pycache__/
